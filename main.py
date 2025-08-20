@@ -10,14 +10,25 @@ import logging
 import shutil
 from utils import get_or_create_session_id, history_to_lc_messages, append_message
 from langchain_utils import contextualise_chain
+from fastapi.responses import StreamingResponse
+import asyncio # Import asyncio for async operations
+
 logging.basicConfig(filename='app.log', level=logging.INFO)
 app = FastAPI()
 
 # Load environment variables from .env file
 load_dotenv(override=True)
 
-@app.post("/chat", response_model=QueryResponse)
-def chat(query_input: QueryInput):
+@app.on_event("startup")
+async def startup_event():
+    """Initialize database tables on startup"""
+    from db_utils import create_chat_history, create_document_store
+    await create_chat_history()
+    await create_document_store()
+    logging.info("Database tables initialized successfully")
+
+@app.post("/chat") # response_model=QueryResponse will be handled by streaming
+async def chat(query_input: QueryInput):
     """
     Main chat endpoint using the LangGraph agent with routing, RAG, and web search capabilities.
     """
@@ -26,46 +37,44 @@ def chat(query_input: QueryInput):
 
     try:
         # Convert chat history to LangChain messages
-        chat_history = get_chat_history(session_id)
+        chat_history = await get_chat_history(session_id) # Await the async function
         messages = history_to_lc_messages(chat_history)
         # Add current user message
 
-                # 2. Generate a stand-alone question
-        standalone_q = contextualise_chain.invoke({
+        # 2. Generate a stand-alone question
+        standalone_q = await contextualise_chain.ainvoke({ # Use ainvoke
             "chat_history": messages,
             "input": query_input.question,
         })
 
         messages = append_message(messages, HumanMessage(content=standalone_q))
-        # Invoke the LangGraph agent
-        # config = {"configurable": {"thread_id": session_id}}
-        result = agent.invoke(
-            {"messages": messages}
-        )
+        
+        async def generate_response():
+            full_answer = ""
+            async for s in agent.astream({"messages": messages}):
+                if "messages" in s:
+                    # Extract the latest AI message content
+                    last_message = next((m for m in reversed(s["messages"])
+                                       if isinstance(m, AIMessage)), None)
+                    if last_message:
+                        # Only yield new content
+                        new_content = last_message.content[len(full_answer):]
+                        full_answer += new_content
+                        yield new_content
+            
+            # Store the conversation after streaming is complete
+            await insert_chat_history(session_id, query_input.question, full_answer, query_input.model.value)
+            logging.info(f"Session ID: {session_id}, AI Response: {full_answer}")
 
-        # Get the last AI message
-        last_message = next((m for m in reversed(result["messages"])
-                           if isinstance(m, AIMessage)), None)
-
-        if last_message:
-            answer = last_message.content
-        else:
-            answer = "I apologize, but I couldn't generate a response at this time."
-
-        # Store the conversation
-        insert_chat_history(session_id, query_input.question, answer, query_input.model.value)
-        logging.info(f"Session ID: {session_id}, AI Response: {answer}")
-
-        return QueryResponse(answer=answer, session_id=session_id, model=query_input.model)
+        return StreamingResponse(generate_response(), media_type="text/event-stream")
 
     except Exception as e:
         logging.error(f"Error in chat: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Chat error: {str(e)}")
 
-from fastapi import UploadFile, File, HTTPException
-
+# Making upload-doc and list-docs async for consistency, assuming underlying operations can be made async later
 @app.post("/upload-doc")
-def upload_and_index_document(file: UploadFile = File(...)):
+async def upload_and_index_document(file: UploadFile = File(...)):
     allowed_extensions = ['.pdf', '.docx', '.html']
     file_extension = os.path.splitext(file.filename)[1].lower()
     
@@ -76,33 +85,37 @@ def upload_and_index_document(file: UploadFile = File(...)):
     
     try:
         # Save the uploaded file to a temporary file
-        with open(temp_file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        # Use asyncio.to_thread for blocking file I/O if not using aiofiles
+        await asyncio.to_thread(shutil.copyfileobj, file.file, open(temp_file_path, "wb"))
         
-        file_id = insert_document_record(file.filename)
-        success = index_document_to_chroma(temp_file_path, file_id)
+        # insert_document_record and index_document_to_chroma are now async
+        file_id = await insert_document_record(file.filename)
+        success = await index_document_to_chroma(temp_file_path, file_id)
         
         if success:
             return {"message": f"File {file.filename} has been successfully uploaded and indexed.", "file_id": file_id}
         else:
-            delete_document_record(file_id)
+            await delete_document_record(file_id)
             raise HTTPException(status_code=500, detail=f"Failed to index {file.filename}.")
     finally:
         if os.path.exists(temp_file_path):
-            os.remove(temp_file_path)
+            await asyncio.to_thread(os.remove, temp_file_path) # os.remove is still blocking
 
 @app.get("/list-docs", response_model=list[DocumentInfo])
-def list_documents():
-    return get_all_documents()
+async def list_documents():
+    # get_all_documents is now async
+    return await get_all_documents()
 
 @app.post("/delete-doc")
-def delete_document(request: DeleteFileRequest):
+async def delete_document(request: DeleteFileRequest):
     # Delete from Chroma
-    chroma_delete_success = delete_doc_from_chroma(request.file_id)
+    # delete_doc_from_chroma is now async
+    chroma_delete_success = await delete_doc_from_chroma(request.file_id)
 
     if chroma_delete_success:
         # If successfully deleted from Chroma, delete from our database
-        db_delete_success = delete_document_record(request.file_id)
+        # delete_document_record is now async
+        db_delete_success = await delete_document_record(request.file_id)
         if db_delete_success:
             return {"message": f"Successfully deleted document with file_id {request.file_id} from the system."}
         else:

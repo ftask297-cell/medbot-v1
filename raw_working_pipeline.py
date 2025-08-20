@@ -122,7 +122,7 @@ reranker = HuggingFaceCrossEncoder(model_name=reranker_model_name)
 print(f"✅ Loaded reranker model: {reranker_model_name}.")
 
 # Set your OpenRouter API key
-os.environ["OPENROUTER_API_KEY"] = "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" # Replace with your actual key
+os.environ["OPENROUTER_API_KEY"] = "" # Replace with your actual key
 
 # Initialize the LLM using OpenRouter (as a drop-in for OpenAI)
 llm = ChatOpenAI(

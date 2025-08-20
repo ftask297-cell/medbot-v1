@@ -4,7 +4,7 @@ from shared import AgentState, router_llm, judge_llm, answer_llm, RouteDecision,
 from tools import rag_search_tool, web_search_tool
 
 # ── Node 1: decision/router ─────────────────────────────────────────
-def router_node(state: AgentState) -> AgentState:
+async def router_node(state: AgentState) -> AgentState:
     # Use full message history with a system prompt
     system_prompt = (
         "You are a router that decides how to handle user queries:\n"
@@ -13,7 +13,7 @@ def router_node(state: AgentState) -> AgentState:
         "- Use 'answer' when you can answer directly without external info"
     )
     messages = [SystemMessage(content=system_prompt)] + state["messages"]
-    result: RouteDecision = router_llm.invoke(messages)
+    result: RouteDecision = await router_llm.ainvoke(messages)
 
     out = {"messages": state["messages"], "route": result.route}
     if result.route == "end":
@@ -21,11 +21,11 @@ def router_node(state: AgentState) -> AgentState:
     return out
 
 # ── Node 2: RAG lookup ───────────────────────────────────────────────
-def rag_node(state: AgentState) -> AgentState:
+async def rag_node(state: AgentState) -> AgentState:
     query = next((m.content for m in reversed(state["messages"])
                   if isinstance(m, HumanMessage)), "")
 
-    chunks = rag_search_tool.invoke({"query": query})
+    chunks = await rag_search_tool.ainvoke({"query": query})
 
     # Use structured output to judge if RAG results are sufficient
     judge_messages = [
@@ -36,7 +36,7 @@ def rag_node(state: AgentState) -> AgentState:
         ("user", f"Question: {query}\n\nRetrieved info: {chunks}\n\nIs this sufficient to answer the question?")
     ]
 
-    verdict: RagJudge = judge_llm.invoke(judge_messages)
+    verdict: RagJudge = await judge_llm.ainvoke(judge_messages)
 
     return {
         **state,
@@ -45,14 +45,14 @@ def rag_node(state: AgentState) -> AgentState:
     }
 
 # ── Node 3: web search ───────────────────────────────────────────────
-def web_node(state: AgentState) -> AgentState:
+async def web_node(state: AgentState) -> AgentState:
     query = next((m.content for m in reversed(state["messages"])
                   if isinstance(m, HumanMessage)), "")
-    snippets = web_search_tool.invoke({"query": query})
+    snippets = await web_search_tool.ainvoke({"query": query})
     return {**state, "web": snippets, "route": "answer"}
 
 # ── Node 4: final answer ─────────────────────────────────────────────
-def answer_node(state: AgentState) -> AgentState:
+async def answer_node(state: AgentState) -> AgentState:
     user_q = next((m.content for m in reversed(state["messages"])
                    if isinstance(m, HumanMessage)), "")
 
@@ -73,9 +73,13 @@ Context:
 
 Provide a helpful, accurate, and concise response based on the available information."""
     messages = state["messages"] + [HumanMessage(content=prompt)]
-    ans = answer_llm.invoke(messages).content
+    
+    # Stream the answer
+    final_answer_content = ""
+    async for chunk in answer_llm.astream(messages):
+        final_answer_content += chunk.content
 
     return {
         **state,
-        "messages": state["messages"] + [AIMessage(content=ans)]
+        "messages": state["messages"] + [AIMessage(content=final_answer_content)]
     }
