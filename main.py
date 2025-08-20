@@ -21,11 +21,21 @@ load_dotenv(override=True)
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize database tables on startup"""
+    """Initialize database tables and heavy components on startup"""
+    # Initialize database tables
     from db_utils import create_chat_history, create_document_store
     await create_chat_history()
     await create_document_store()
     logging.info("Database tables initialized successfully")
+    
+    # Initialize heavy components to avoid user latency
+    from tools import initialize_retriever
+    from chroma_utils import initialize_embedding_function
+    
+    logging.info("Loading heavy components at startup...")
+    await initialize_embedding_function()
+    await initialize_retriever()
+    logging.info("All heavy components loaded successfully - ready to serve users!")
 
 @app.post("/chat") # response_model=QueryResponse will be handled by streaming
 async def chat(query_input: QueryInput):

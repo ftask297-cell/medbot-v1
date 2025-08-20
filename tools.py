@@ -11,23 +11,32 @@ from langchain_community.cross_encoders import HuggingFaceCrossEncoder
 # Import the function from your setup file
 from retriever_setup import get_ensemble_retriever
 
-# Global variables for lazy initialization
-_tavily = None
-_retriever = None
+# Global variables for hybrid initialization approach
+_tavily = None  # Keep lazy (lightweight)
+_retriever = None  # Will be initialized at startup (heavy)
 
 def get_tavily():
-    """Lazy initialization of Tavily search to avoid threading conflicts"""
+    """Lazy initialization of Tavily search (lightweight component)"""
     global _tavily
     if _tavily is None:
         _tavily = TavilySearch(max_results=3, topic="general")
     return _tavily
 
 def get_retriever():
-    """Lazy initialization of retriever to avoid threading conflicts"""
+    """Get pre-initialized retriever (loaded at startup)"""
     global _retriever
     if _retriever is None:
-        _retriever = get_ensemble_retriever()
+        raise RuntimeError("Retriever not initialized. Call initialize_retriever() at startup.")
     return _retriever
+
+async def initialize_retriever():
+    """Initialize heavy retriever component at startup to avoid user latency"""
+    global _retriever
+    if _retriever is None:
+        import asyncio
+        # Run the heavy retriever setup in a thread to avoid blocking startup
+        _retriever = await asyncio.to_thread(get_ensemble_retriever)
+        print("✓ Retriever initialized successfully at startup")
 
 @tool
 async def web_search_tool(query: str) -> str:

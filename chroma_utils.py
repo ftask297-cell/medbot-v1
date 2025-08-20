@@ -16,24 +16,33 @@ text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=20
 # Use the same embedding model as retriever_setup.py to avoid conflicts
 model_name = "abhinand/MedEmbed-base-v0.1"
 
-# Global variables for lazy initialization to avoid threading conflicts
-_embedding_function = None
-_vectorstore = None
+# Global variables for hybrid initialization approach
+_embedding_function = None  # Will be initialized at startup (heavy)
+_vectorstore = None  # Keep lazy (uses pre-loaded embedding function)
 
 def get_embedding_function():
-    """Lazy initialization of embedding function to avoid threading conflicts"""
+    """Get pre-initialized embedding function (loaded at startup)"""
     global _embedding_function
     if _embedding_function is None:
-        _embedding_function = HuggingFaceEmbeddings(model_name=model_name)
+        raise RuntimeError("Embedding function not initialized. Call initialize_embedding_function() at startup.")
     return _embedding_function
 
 def get_vectorstore():
-    """Lazy initialization of vectorstore to avoid threading conflicts"""
+    """Lazy initialization of vectorstore using pre-loaded embedding function"""
     global _vectorstore
     if _vectorstore is None:
         embedding_function = get_embedding_function()
         _vectorstore = Chroma(persist_directory="./chroma_db", embedding_function=embedding_function)
     return _vectorstore
+
+async def initialize_embedding_function():
+    """Initialize heavy embedding function at startup to avoid user latency"""
+    global _embedding_function
+    if _embedding_function is None:
+        import asyncio
+        # Run the heavy embedding model loading in a thread to avoid blocking startup
+        _embedding_function = await asyncio.to_thread(HuggingFaceEmbeddings, model_name=model_name)
+        print("✓ Embedding function initialized successfully at startup")
 
 async def load_and_split_document(file_path: str) -> List[Document]:
     if file_path.endswith('.pdf'):
